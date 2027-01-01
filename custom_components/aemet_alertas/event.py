@@ -4,6 +4,15 @@ from __future__ import annotations
 from homeassistant.components.event import EventEntity
 
 from .entity import AemetAlertEntity, area_slug
+from .coordinator import referenced_ids
+
+
+def meaningful_change(previous, current) -> bool:
+    """Archive URL and publication metadata alone must not alert repeatedly."""
+    ignored = {"source_url", "sent", "references", "phase"}
+    one = {k: v for k, v in previous.as_dict().items() if k not in ignored}
+    two = {k: v for k, v in current.as_dict().items() if k not in ignored}
+    return one != two
 
 
 class AemetAlertEvent(AemetAlertEntity, EventEntity):
@@ -33,13 +42,24 @@ class AemetAlertEvent(AemetAlertEntity, EventEntity):
             alert.key: alert for alert in (self.coordinator.data or [])
         }
 
+        replaced = set()
         for key, alert in current.items():
-            if key not in self._seen:
+            previous = self._seen.get(key)
+            if previous is None and alert.msg_type.casefold() == "update":
+                refs = referenced_ids(alert)
+                matches = {old_key for old_key, old in self._seen.items()
+                           if old.identifier in refs and old.area_code == alert.area_code
+                           and old.event_code == alert.event_code}
+                if matches:
+                    replaced.update(matches)
+                    self._trigger_event("updated_alert", alert.as_dict())
+                    continue
+            if previous is None:
                 self._trigger_event("new_alert", alert.as_dict())
-            elif alert.as_dict() != self._seen[key].as_dict():
+            elif meaningful_change(previous, alert):
                 self._trigger_event("updated_alert", alert.as_dict())
 
-        for key in self._seen.keys() - current.keys():
+        for key in self._seen.keys() - current.keys() - replaced:
             self._trigger_event("ended_alert", self._seen[key].as_dict())
 
         self._seen = current

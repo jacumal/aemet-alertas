@@ -16,15 +16,15 @@ class AemetAlertasCardEditor extends HTMLElement {
     const states = Object.values(this._hass?.states || {});
     return states
       .filter((state) =>
-        state.entity_id.startsWith("binary_sensor.") &&
         typeof state.attributes?.area === "string" &&
-        ["green", "yellow", "orange", "red"].includes(state.attributes?.nivel) &&
-        Array.isArray(state.attributes?.avisos)
+        Array.isArray(state.attributes?.avisos) &&
+        ((state.entity_id.startsWith("binary_sensor.") && ["green","yellow","orange","red"].includes(state.attributes?.nivel)) ||
+         (state.entity_id.startsWith("sensor.") && Array.isArray(state.attributes?.niveles) && typeof state.attributes?.total_avisos==="number"))
       )
       .map((state) => ({
         entity: state.entity_id,
         area: state.attributes.area,
-        level: state.attributes.nivel,
+        level: state.entity_id.startsWith("sensor.") ? "all" : state.attributes.nivel,
       }));
   }
 
@@ -50,6 +50,7 @@ class AemetAlertasCardEditor extends HTMLElement {
     const areas = [...new Set(entities.map((item) => item.area))].sort((a, b) => a.localeCompare(b, "es"));
     const areaOptions = areas.map((area) => ({ value: area, label: area }));
     const levelLabels = {
+      all: "Todos los niveles",
       green: "Verde",
       yellow: "Amarilla",
       orange: "Naranja",
@@ -58,7 +59,8 @@ class AemetAlertasCardEditor extends HTMLElement {
     // Always offer all four official levels, even when no alert is active.
     // Each location has one binary sensor per level; an empty avisos array
     // is a valid state and the card renders its "Sin avisos" presentation.
-    const levelOptions = ["green", "yellow", "orange", "red"]
+    const levelOptions = ["all", "green", "yellow", "orange", "red"]
+      .filter(level => level !== "all" || entities.some(item => item.area === selection.area && item.level === "all"))
       .map((level) => ({ value: level, label: levelLabels[level] }));
 
     if (!this._form) {
@@ -66,8 +68,9 @@ class AemetAlertasCardEditor extends HTMLElement {
       this._form.addEventListener("value-changed", (event) => {
         const values = event.detail.value || {};
         const available = this._getAlertEntities();
-        const nextArea = values.area || this._config.area;
-        const nextLevel = values.level || this._config.level || "yellow";
+        const previous = this._getSelection(available);
+        const nextArea = values.area || previous.area || this._config.area;
+        const nextLevel = values.level || previous.level || this._config.level || "yellow";
         const match = available.find((item) => item.area === nextArea && item.level === nextLevel)
           || available.find((item) => item.area === nextArea);
         this._config = {
@@ -95,6 +98,7 @@ class AemetAlertasCardEditor extends HTMLElement {
       mode: this._config?.mode || "auto",
       show_when_clear: this._config?.show_when_clear !== false,
       max_alerts: Number(this._config?.max_alerts) || 5,
+      animations: this._config?.animations !== false,
     };
     this._form.schema = [
       {
@@ -136,6 +140,11 @@ class AemetAlertasCardEditor extends HTMLElement {
       {
         name: "show_when_clear",
         label: "Mostrar tarjeta cuando no haya avisos",
+        selector: { boolean: {} },
+      },
+      {
+        name: "animations",
+        label: "Animaciones meteorológicas",
         selector: { boolean: {} },
       },
       {

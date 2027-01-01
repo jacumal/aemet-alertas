@@ -154,15 +154,21 @@ Si acabas de instalarla y todavía no aparece en el selector, recarga el navegad
 
 ### 📸 Vista previa
 
-Ejemplos de la tarjeta mostrando diferentes niveles y tipos de avisos meteorológicos:
+Las cinco variantes V3 renderizadas con la tarjeta real de Lovelace (datos de demostración, no son avisos meteorológicos reales).
 
-![AEMET Alertas Card - Aviso naranja en Tenerife](https://raw.githubusercontent.com/jacumal/aemet-alertas/main/assets/screenshots/Ejemplo_alerta_naranja.png)
+![AEMET Alertas V3 claro](assets/screenshots/v3-light.webp)
 
-*🟠 Aviso naranja · Área metropolitana de Tenerife*
+![AEMET Alertas V3 oscuro](assets/screenshots/v3-dark.webp)
 
-![AEMET Alertas Card - Aviso amarillo en Ampurdán](https://raw.githubusercontent.com/jacumal/aemet-alertas/main/assets/screenshots/Ejemplo_alerta_amarilla.png)
+### Novedades v1.0.7 · diseño V3
 
-*🟡 Aviso amarillo · Costa - Ampurdán*
+- Estética minimalista con color oficial verde, amarillo, naranja y rojo como protagonista.
+- Escena animada por fenómeno (se puede desactivar; respeta reducción de movimiento y se pausa fuera de pantalla).
+- Parámetro crítico, probabilidad, vigencia y nivel visibles; descripción y recomendaciones desplegables con **Detalles**.
+- Avisos previstos, en curso y sin vigencia confirmada; etiqueta temporal **Nuevo** o **Actualizado**, que no altera el nivel.
+- La vista de todos los niveles prioriza el nivel más grave antes de limitar el listado.
+- Si la consulta falla o supera 20 minutos desde la última consulta válida, se indica **Datos no disponibles**. No se interpreta una ausencia de datos como ausencia de avisos.
+- Actualización automática del recurso Lovelace con una URL exclusiva de la versión; las filas redundantes de la tarjeta incluida se migran sin tocar recursos ajenos.
 
 ### Características de la tarjeta
 
@@ -193,10 +199,11 @@ La tarjeta no consulta AEMET directamente: utiliza los datos y atributos de las 
 Al añadir una tarjeta AEMET Alertas podrás configurar desde la interfaz:
 
 - 📍 Localización y entidad de AEMET.
-- 🎛️ Nivel de aviso.
+- 🎛️ Nivel de aviso o **Todos los niveles** (sensor total de la zona).
 - 🖥️ Modo de visualización: Automático, Compacto o Detallado.
 - 👁️ Mostrar u ocultar la tarjeta cuando no haya avisos.
 - 🔢 Número máximo de avisos.
+- 🌬️ Animaciones meteorológicas (activadas por defecto; no aumentan las consultas a AEMET).
 
 No es necesario escribir YAML para utilizar las opciones principales.
 
@@ -206,11 +213,11 @@ Ideal para la pantalla principal del dashboard:
 
 ~~~yaml
 type: custom:aemet-alertas-card
-entity: sensor.alertas_amarillas_litoral_norte_de_valencia
+entity: binary_sensor.aemet_alertas_litoral_norte_de_valencia_alerta_amarilla
 mode: compact
 ~~~
 
-Muestra el nivel, la zona, el número de avisos y un resumen de los fenómenos activos.
+Muestra primero el aviso de mayor gravedad, con los demás avisos resumidos y su información oficial desplegable. La fecha de inicio del fenómeno no se confunde con la publicación del aviso.
 
 ### 🔎 Modo detallado
 
@@ -218,7 +225,7 @@ Para una vista meteorológica específica:
 
 ~~~yaml
 type: custom:aemet-alertas-card
-entity: sensor.alertas_amarillas_litoral_norte_de_valencia
+entity: binary_sensor.aemet_alertas_litoral_norte_de_valencia_alerta_amarilla
 mode: detailed
 ~~~
 
@@ -240,11 +247,11 @@ Incluye, cuando están disponibles:
 
 ~~~yaml
 type: custom:aemet-alertas-card
-entity: sensor.alertas_amarillas_litoral_norte_de_valencia
+entity: binary_sensor.aemet_alertas_litoral_norte_de_valencia_alerta_amarilla
 mode: auto
 ~~~
 
-Con el modo automático, la tarjeta utiliza el modo detallado cuando existen avisos activos y muestra un estado limpio cuando no hay avisos.
+Con el modo automático, la tarjeta utiliza el modo detallado cuando existen avisos publicados (previstos o en curso) y muestra un estado limpio únicamente si la consulta es válida y no hay avisos que coincidan con el filtro.
 
 ### 👁️ Ocultar la tarjeta cuando no hay avisos
 
@@ -252,7 +259,7 @@ Por defecto, la tarjeta se muestra aunque no existan avisos. Puedes ocultarla co
 
 ~~~yaml
 type: custom:aemet-alertas-card
-entity: sensor.alertas_amarillas_litoral_norte_de_valencia
+entity: binary_sensor.aemet_alertas_litoral_norte_de_valencia_alerta_amarilla
 mode: compact
 show_when_clear: false
 ~~~
@@ -261,20 +268,29 @@ show_when_clear: false
 
 ~~~yaml
 type: custom:aemet-alertas-card
-entity: sensor.alertas_amarillas_litoral_norte_de_valencia
+entity: binary_sensor.aemet_alertas_litoral_norte_de_valencia_alerta_amarilla
 mode: detailed
 max_alerts: 3
 ~~~
 
-El valor predeterminado es 5.
+El valor predeterminado es 5 (1–20). Los avisos se ordenan por gravedad antes de aplicar el límite.
 
 ### 🟢🟡🟠🔴 Cómo funcionan los niveles
 
-El nivel seleccionado en la tarjeta es un **filtro específico**, no acumulativo.
+El nivel seleccionado en la tarjeta es un **filtro específico**, no acumulativo. En el editor también puedes seleccionar **Todos los niveles** para visualizar el sensor Total avisos activos de la zona, sin modificar los filtros que hayas configurado en la integración.
 
 Por ejemplo, una tarjeta configurada para el nivel amarillo muestra los avisos amarillos, no los amarillos, naranjas y rojos conjuntamente.
 
 Si quieres visualizar los cuatro niveles en tu dashboard, puedes crear una tarjeta para cada nivel y utilizar las condiciones de visibilidad de Home Assistant para mostrar cada una únicamente cuando el nivel correspondiente esté activo.
+
+
+### Vigencia, actualizaciones y compatibilidad
+
+Un aviso publicado puede tener comienzo futuro; **las entidades, sus IDs y el comportamiento de activación de los sensores previos se conservan** para no cambiar las automatizaciones que avisan con antelación. Los atributos nuevos `avisos_en_curso`, `avisos_previstos`, `avisos_sin_fecha` y `ultima_consulta_correcta`, junto a `phase` por aviso, permiten distinguirlos. La tarjeta recalcula localmente su cuenta atrás sin consultar AEMET más a menudo (intervalo de cinco minutos).
+
+Los mensajes CAP actualizados y cancelados que referencian explícitamente un mensaje anterior sustituyen o retiran ese mensaje. Los eventos `new_alert`, `updated_alert` y `ended_alert` siguen disponibles. Las notificaciones se crean con las automatizaciones de Home Assistant, no se envían automáticamente desde la tarjeta. El distintivo «Nuevo» se basa en la fecha oficial de publicación y permanece durante una hora.
+
+La integración actualiza automáticamente sus recursos Lovelace gestionados por interfaz, conservando un registro y eliminando únicamente duplicados de la tarjeta integrada. Si tu configuración usa recursos en YAML, elimina una vez el recurso antiguo de AEMET de ese YAML; nunca se modifica automáticamente. No instales simultáneamente la tarjeta integrada y el antiguo plugin independiente para evitar cargar dos versiones.
 
 ---
 
@@ -302,7 +318,7 @@ Puedes modificar el ancho desde el editor visual o mediante grid_options:
 
 ~~~yaml
 type: custom:aemet-alertas-card
-entity: sensor.alertas_amarillas_litoral_norte_de_valencia
+entity: binary_sensor.aemet_alertas_litoral_norte_de_valencia_alerta_amarilla
 mode: detailed
 grid_options:
   columns: 12

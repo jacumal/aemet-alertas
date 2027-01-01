@@ -6,7 +6,7 @@ import logging
 import tarfile
 import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urljoin
 
@@ -76,7 +76,7 @@ class Alert:
 
     def as_dict(self) -> dict[str, Any]:
         """Return the alert as a dictionary."""
-        return asdict(self)
+        return {**asdict(self), "phase": alert_phase(self)}
 
 
 def _text(
@@ -150,6 +150,8 @@ def parse_cap(
 ) -> list[Alert]:
     """Parse an AEMET CAP XML document."""
     root = ET.fromstring(xml_bytes)
+    if root.tag != f"{CAP}alert":
+        raise ValueError("Invalid CAP root")
 
     identifier = _text(root, "identifier")
     status = _text(root, "status")
@@ -158,6 +160,11 @@ def parse_cap(
     sent = _text(root, "sent")
 
     alerts: list[Alert] = []
+    # CAP Cancel may intentionally omit the info block.
+    if msg_type.casefold() == "cancel" and references:
+        return [Alert(identifier, references, status, msg_type, sent,
+                      "", "", "", "", "", "", "", "", "", "", "", "",
+                      "", "", "", "", source_url)]
 
     for info in root.findall(f"{CAP}info"):
         language = _text(info, "language")
@@ -189,8 +196,10 @@ def parse_cap(
             "",
         )
 
-        if aemet_level:
+        if aemet_level and _normalize_level(aemet_level) in {"green", "yellow", "orange", "red"}:
             level = _normalize_level(aemet_level)
+        if status.casefold() == "actual" and msg_type.casefold() in {"alert", "update"} and not level:
+            raise ValueError("AEMET CAP warning has no recognized severity")
 
         event_code = _event_code(info)
 
@@ -235,41 +244,59 @@ def parse_cap(
                 )
             )
 
+    if not alerts and status.casefold() == "actual" and msg_type.casefold() in {"alert", "update"}:
+        raise ValueError("AEMET CAP warning has no Spanish warning area")
     return alerts
 
 
 def _parse_datetime(value: str) -> datetime | None:
-    """Parse an ISO-8601 CAP datetime."""
+    """Parse CAP time; refuse ambiguous timestamps without an offset."""
     if not value:
         return None
-
     try:
-        return datetime.fromisoformat(value)
-    except ValueError:
+        stamp = datetime.fromisoformat(value)
+        return stamp if stamp.tzinfo is not None else None
+    except (ValueError, TypeError):
         return None
 
 
-def _is_current_alert(alert: Alert) -> bool:
-    """Return whether an alert is currently active."""
-    # The AEMET tar.gz is already a snapshot of the current state,
-    # but we still apply these checks to avoid exposing obsolete
-    # or cancelled CAP messages.
-    if alert.status.casefold() != "actual":
+def alert_phase(alert: Alert, now: datetime | None = None) -> str:
+    """Keep advance warnings separate from the phenomenon's actual validity."""
+    now = now or datetime.now(timezone.utc)
+    end = _parse_datetime(alert.expires)
+    start = _parse_datetime(alert.onset) or _parse_datetime(alert.effective)
+    if end is not None and end <= now:
+        return "ended"
+    if start is None or end is None or start >= end:
+        return "unknown"
+    if start > now:
+        return "upcoming"
+    return "active"
+
+
+def _is_current_alert(alert: Alert, now: datetime | None = None) -> bool:
+    """Retain published, unexpired notices, including future notices."""
+    if alert.status.casefold() != "actual" or alert.msg_type.casefold() == "cancel":
         return False
+    return alert_phase(alert, now) != "ended"
 
-    if alert.msg_type.casefold() == "cancel":
-        return False
 
-    expires = _parse_datetime(alert.expires)
+def referenced_ids(alert: Alert) -> set[str]:
+    """Get message identifiers from CAP sender,identifier,sent references."""
+    return {parts[1] for ref in (alert.references or "").split()
+            if len(parts := ref.split(",")) == 3 and parts[1]}
 
-    if expires is None:
-        # If AEMET does not provide a valid expiry date,
-        # keep the alert rather than silently discarding it.
-        return True
 
-    now = datetime.now(expires.tzinfo)
-
-    return expires > now
+def alert_attributes(alerts: list[Alert], last_success: str | None) -> dict[str, Any]:
+    """Publish timing metadata without changing existing entity semantics."""
+    now = datetime.now(timezone.utc)
+    phases = [alert_phase(alert, now) for alert in alerts]
+    return {
+        "avisos_en_curso": phases.count("active"),
+        "avisos_previstos": phases.count("upcoming"),
+        "avisos_sin_fecha": phases.count("unknown"),
+        "ultima_consulta_correcta": last_success,
+    }
 
 
 def _read_archive(payload: bytes, archive_url: str) -> list[Alert]:
@@ -284,11 +311,9 @@ def _read_archive(payload: bytes, archive_url: str) -> list[Alert]:
                 continue
             try:
                 alerts.extend(parse_cap(extracted.read(), archive_url))
-            except ET.ParseError:
-                _LOGGER.warning(
-                    "AEMET Alertas: invalid CAP XML inside archive: %s",
-                    member.name,
-                )
+            except ET.ParseError as err:
+                # A partially parsed archive cannot be used to declare a clear state.
+                raise ValueError(f"Invalid CAP XML inside archive: {member.name}") from err
     return alerts
 
 
@@ -306,6 +331,7 @@ class AemetAlertasCoordinator(
     ) -> None:
         """Initialize the coordinator."""
         self.session = session
+        self.last_success: str | None = None
 
         self.area_url = data[CONF_AREA]
         self.area_name = data[CONF_AREA_NAME]
@@ -365,6 +391,8 @@ class AemetAlertasCoordinator(
     ) -> list[Alert]:
         """Read CAP information from the AEMET Atom feed."""
         root = ET.fromstring(atom)
+        if root.tag != f"{{{ATOM_NS['atom']}}}feed":
+            raise ValueError("Invalid AEMET Atom feed")
 
         entries = root.findall(
             "atom:entry",
@@ -408,32 +436,15 @@ class AemetAlertasCoordinator(
                 archive_url
             )
 
-        # Fallback for feeds that expose individual CAP XML files.
+        # An actually empty Atom feed can be valid. A nonempty feed with
+        # unsupported or failed links cannot safely announce "no warnings".
+        xml_urls = list(dict.fromkeys(url for url in urls if url.lower().endswith(".xml")))
+        if entries and not xml_urls:
+            raise ValueError("AEMET Atom feed has no supported alert links")
         alerts: list[Alert] = []
-
-        for url in urls:
-            if not url.lower().endswith(".xml"):
-                continue
-
-            try:
-                payload = await self._get(url)
-                alerts.extend(
-                    await self.hass.async_add_executor_job(
-                        parse_cap,
-                        payload,
-                        url,
-                    )
-                )
-            except (
-                aiohttp.ClientError,
-                ET.ParseError,
-            ):
-                _LOGGER.debug(
-                    "AEMET Alertas: could not read CAP %s",
-                    url,
-                    exc_info=True,
-                )
-
+        for url in xml_urls:
+            payload = await self._get(url)
+            alerts.extend(await self.hass.async_add_executor_job(parse_cap, payload, url))
         return alerts
 
     def _filter_alerts(
@@ -441,11 +452,15 @@ class AemetAlertasCoordinator(
         alerts: list[Alert],
     ) -> list[Alert]:
         """Filter, deduplicate and sort active alerts."""
-        # First discard expired/cancelled messages.
+        # A Cancel or Update can explicitly supersede an older CAP message.
+        # Only actual messages participate; preserve unrelated regions/events.
+        superseded = set()
+        for alert in alerts:
+            if alert.status.casefold() == "actual" and alert.msg_type.casefold() in {"cancel", "update"}:
+                superseded.update(referenced_ids(alert))
         current = [
-            alert
-            for alert in alerts
-            if _is_current_alert(alert)
+            alert for alert in alerts
+            if _is_current_alert(alert) and alert.identifier not in superseded
         ]
 
         # Deduplicate by CAP identity.
@@ -490,8 +505,8 @@ class AemetAlertasCoordinator(
         return sorted(
             filtered,
             key=lambda alert: (
-                alert.onset,
-                alert.expires,
+                _parse_datetime(alert.onset) or _parse_datetime(alert.effective) or datetime.max.replace(tzinfo=timezone.utc),
+                _parse_datetime(alert.expires) or datetime.max.replace(tzinfo=timezone.utc),
                 alert.event,
                 alert.area_desc,
             ),
@@ -513,6 +528,7 @@ class AemetAlertasCoordinator(
             filtered = self._filter_alerts(
                 alerts
             )
+            self.last_success = datetime.now(timezone.utc).isoformat()
 
             _LOGGER.debug(
                 "AEMET Alertas: area=%s total=%s active=%s",
@@ -528,6 +544,8 @@ class AemetAlertasCoordinator(
             ET.ParseError,
             tarfile.TarError,
             OSError,
+            ValueError,
+            TimeoutError,
         ) as err:
             raise UpdateFailed(
                 "No se pudieron consultar "
