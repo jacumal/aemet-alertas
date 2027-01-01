@@ -1,0 +1,15 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import vm from "node:vm";
+const source=readFileSync(new URL("../custom_components/aemet_alertas/www/aemet-alertas-card-core.js",import.meta.url),"utf8");
+const ctx=vm.createContext({HTMLElement:class{},customElements:{get(){},define(){}},window:{},URL,console});
+vm.runInContext(source+"\nthis.helpers={levelOf,phaseOf,orderAlerts,parameterOf,phenomenonType,sourceLink,noticeTag};",ctx);
+const h=ctx.helpers, now=Date.now(), iso=n=>new Date(n).toISOString();
+const a=(level,start,end,extra={})=>({level,onset:iso(now+start),expires:iso(now+end),event:"Vientos",...extra});
+test("published versus active and expired",()=>{assert.equal(h.phaseOf(a("yellow",1000,2000),now),"upcoming");assert.equal(h.phaseOf(a("orange",-1000,2000),now),"active");assert.equal(h.phaseOf(a("red",-2000,0),now),"ended");assert.equal(h.phaseOf({onset:"no",expires:"no"},now),"unknown")});
+test("critical severity ordered before truncation and expired excluded",()=>{const r=h.orderAlerts([a("yellow",-10,100),a("red",100,200),a("orange",-10,-1)],{},now);assert.equal(r.length,2);assert.equal(r[0].level,"red");});
+test("CAP parameter field decoded",()=>{const r=h.parameterOf({parameter:"RM;Rachas máximas;90 km/h"});assert.equal(r.label,"Rachas máximas");assert.equal(r.value,"90 km/h");});
+test("coastal official code takes precedence",()=>assert.equal(h.phenomenonType({event_code:"CO",description:"Viento 60 km/h, lluvia"}),"waves"));
+test("safe official source",()=>{assert.equal(h.sourceLink("https://www.aemet.es/a.xml"),"https://www.aemet.es/a.xml");assert.equal(h.sourceLink("javascript:alert(1)"),"");assert.equal(h.sourceLink("https://aemet.es.evil.org/a.xml"),"");});
+test("new badge independent of severity",()=>{const r=a("red",100,200,{sent:iso(now-1000),msg_type:"Alert"});assert.equal(h.noticeTag(r,now),"Nuevo");assert.equal(h.levelOf(r,{}),"red");assert.equal(h.noticeTag({...r,sent:iso(now-3600001)},now),"");assert.equal(h.noticeTag({...r,msg_type:"Update"},now),"Actualizado")});

@@ -1,0 +1,57 @@
+name: Functional and visual regression
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Install exact Home Assistant Core
+        run: python -m pip install pytest pytest-asyncio 'git+https://github.com/home-assistant/core.git@2026.12.2'
+      - name: Validate release version
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          base = Path("custom_components/aemet_alertas")
+          version = json.loads((base/"manifest.json").read_text())["version"]
+          assert f'const CARD_VERSION = "{version}";' in (base/"www/aemet-alertas-card-core.js").read_text()
+          for f in ("aemet-alertas-card.js", "aemet-alertas-card-responsive.js"):
+              assert f"?v={version}" in (base/"www"/f).read_text()
+          if os.environ.get("GITHUB_REF_TYPE") == "tag":
+              assert os.environ["GITHUB_REF_NAME"].removeprefix("v") == version
+          PY
+      - name: Python regressions
+        run: python -m pytest -q
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Validate JavaScript
+        run: |
+          for f in custom_components/aemet_alertas/www/*.js; do node --input-type=module --check < "$f"; done
+          node --test tests/test_card.mjs
+      - name: Install real Chromium
+        run: |
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+      - name: Functional and visual browser tests
+        env:
+          AEMET_SCREENSHOTS: artifacts
+        run: node --test tests/visual_card.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: aemet-visual-regression
+          path: artifacts/
+          if-no-files-found: warn

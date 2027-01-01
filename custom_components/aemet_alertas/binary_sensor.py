@@ -4,6 +4,7 @@ from __future__ import annotations
 from homeassistant.components.binary_sensor import BinarySensorEntity
 
 from .entity import AemetAlertEntity, area_slug
+from .coordinator import alert_attributes
 
 
 LEVELS = {
@@ -75,6 +76,7 @@ class AemetAlertLevelSensor(
             "area": self.coordinator.area_name,
             "nivel": self._level,
             "total_avisos": len(alerts),
+            **alert_attributes(alerts, self.coordinator.last_success),
             "avisos": [
                 alert.as_dict()
                 for alert in alerts
